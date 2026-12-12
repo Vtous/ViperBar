@@ -1,0 +1,5 @@
+*.o
+*.app/
+*.iconset/
+*.zip
+.DS_Store
