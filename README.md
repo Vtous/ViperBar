@@ -31,3 +31,7 @@
 bash build.sh      # 编译并生成 ViperBar.app
 bash install.sh    # 安装到 /Applications、配置开机自启并启动
 ```
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0](LICENSE) 开源。任何基于本项目的修改或衍生作品在发布时均须遵循相同的 GPL-3.0 协议开源。
