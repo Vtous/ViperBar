@@ -7,6 +7,7 @@ PLIST_DEST="$HOME/Library/LaunchAgents/com.local.viperbar.plist"
 
 # Stop existing instance if running
 pkill -x ViperBar 2>/dev/null || true
+sleep 0.5
 
 # Install app bundle to /Applications
 rm -rf "$APP_DEST"
