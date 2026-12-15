@@ -133,6 +133,31 @@ static bool open_viper_device(razer_handle_t *out) {
     bool found = false;
     io_service_t service;
     while ((service = IOIteratorNext(iter))) {
+        // Lightweight IORegistry property pre-check before allocating IOCFPlugInInterface
+        SInt32 regVid = 0, regPid = 0;
+        CFTypeRef vidProp = IORegistryEntryCreateCFProperty(service, CFSTR("idVendor"), kCFAllocatorDefault, 0);
+        if (vidProp) {
+            if (CFGetTypeID(vidProp) == CFNumberGetTypeID()) {
+                CFNumberGetValue((CFNumberRef)vidProp, kCFNumberSInt32Type, &regVid);
+            }
+            CFRelease(vidProp);
+        }
+        if (regVid != RAZER_VID) {
+            IOObjectRelease(service);
+            continue;
+        }
+        CFTypeRef pidProp = IORegistryEntryCreateCFProperty(service, CFSTR("idProduct"), kCFAllocatorDefault, 0);
+        if (pidProp) {
+            if (CFGetTypeID(pidProp) == CFNumberGetTypeID()) {
+                CFNumberGetValue((CFNumberRef)pidProp, kCFNumberSInt32Type, &regPid);
+            }
+            CFRelease(pidProp);
+        }
+        if (regPid != VIPER_V2_PRO_WIRELESS_PID && regPid != VIPER_V2_PRO_WIRED_PID) {
+            IOObjectRelease(service);
+            continue;
+        }
+
         IOCFPlugInInterface **plugIn = NULL;
         SInt32 score = 0;
         kr = IOCreatePlugInInterfaceForService(service, kIOUSBDeviceUserClientTypeID,
@@ -180,7 +205,7 @@ static void close_viper_device(razer_handle_t *h) {
     h->opened = false;
 }
 
-razer_status_t razer_read_status(void) {
+static razer_status_t razer_read_status_internal(bool full_query) {
     razer_status_t st;
     memset(&st, 0, sizeof(st));
 
@@ -209,10 +234,21 @@ razer_status_t razer_read_status(void) {
         }
     }
 
+    // Fast exit during background poll when wireless mouse is sleeping
+    if (!full_query && !st.battery_valid && st.is_wireless) {
+        close_viper_device(&h);
+        return st;
+    }
+
     // 2. Charging status
     if (xfer_with_tx_fallback(h.dev, 0x07, 0x84, 0x02, NULL, 0, &resp) == 0) {
         st.charging_valid = true;
         st.is_charging = (resp.arguments[1] != 0);
+    }
+
+    if (!full_query) {
+        close_viper_device(&h);
+        return st;
     }
 
     // 3. Active DPI (NOSTORE 0x00, fallback VARSTORE 0x01)
@@ -252,6 +288,14 @@ razer_status_t razer_read_status(void) {
 
     close_viper_device(&h);
     return st;
+}
+
+razer_status_t razer_read_status(void) {
+    return razer_read_status_internal(true);
+}
+
+razer_status_t razer_read_battery_only(void) {
+    return razer_read_status_internal(false);
 }
 
 bool razer_set_dpi(uint16_t dpi_x, uint16_t dpi_y) {

@@ -508,16 +508,17 @@ final class ViperPopoverController: NSViewController {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
-    private let popoverVC = ViperPopoverController()
+    private var popover: NSPopover?
+    private var popoverVC: ViperPopoverController?
     private let usbQueue = DispatchQueue(label: "com.local.viperbar.usb", qos: .utility)
 
     let scrollEngine = SmoothScrollEngine()
 
     private var timer: Timer?
     private var isRefreshing = false
+    private var lastStatusRenderKey: String = ""
 
     var latestStatus = razer_status_t()
     var lastKnownBattery: Int? = nil
@@ -574,8 +575,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scrollEngine.duration       = (ud.object(forKey: kPrefScrollDuration) == nil) ? 4.35 : ud.double(forKey: kPrefScrollDuration)
         scrollEngine.onPermissionStatusChanged = { [weak self] _ in
             DispatchQueue.main.async {
-                if self?.popover.isShown == true {
-                    self?.popoverVC.refreshUI()
+                if self?.popover?.isShown == true {
+                    self?.popoverVC?.refreshUI()
                 }
             }
         }
@@ -587,17 +588,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.action = #selector(togglePopover)
         }
 
-        popoverVC.appDelegate = self
-        popover.contentViewController = popoverVC
-        popover.behavior = .transient
-        popover.animates = true
-
         updateStatusButton()
-        refreshStatus()
+        refreshStatus(full: true)
 
-        timer = Timer.scheduledTimer(withTimeInterval: 120.0, repeats: true) { [weak self] _ in
-            self?.refreshStatus()
+        // Lightweight 5-minute background battery poll with 30s timer coalescing
+        let pollTimer = Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { [weak self] _ in
+            self?.refreshStatus(full: false)
         }
+        pollTimer.tolerance = 30.0
+        timer = pollTimer
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -615,28 +614,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleSystemWake() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.refreshStatus()
+            self?.refreshStatus(full: true)
             self?.scrollEngine.start()
         }
     }
 
     @objc private func togglePopover() {
         guard let button = statusItem.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            popoverVC.refreshUI()
-            refreshStatus()
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if let existing = popover, existing.isShown {
+            existing.performClose(nil)
+            return
         }
+
+        // Lazily create popover & view hierarchy on demand; released in popoverDidClose to minimize RAM
+        let vc = ViperPopoverController()
+        vc.appDelegate = self
+        let pop = NSPopover()
+        pop.delegate = self
+        pop.contentViewController = vc
+        pop.behavior = .transient
+        pop.animates = true
+
+        self.popoverVC = vc
+        self.popover = pop
+
+        _ = vc.view
+        vc.refreshUI()
+        refreshStatus(full: true)
+        NSApp.activate(ignoringOtherApps: true)
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
-    func refreshStatus() {
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover = nil
+        popoverVC = nil
+    }
+
+    func refreshStatus(full: Bool = true) {
         if isRefreshing { return }
         isRefreshing = true
         usbQueue.async { [weak self] in
-            let status = razer_read_status()
+            let status = full ? razer_read_status() : razer_read_battery_only()
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isRefreshing = false
@@ -669,8 +688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         updateStatusButton()
-        if popover.isShown {
-            popoverVC.refreshUI()
+        if popover?.isShown == true {
+            popoverVC?.refreshUI()
         }
     }
 
@@ -700,6 +719,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isLowBattery = (eff != nil && eff! < 20)
         let iconName = latestStatus.connected ? "computermouse.fill" : "computermouse"
 
+        let titleText: String
+        if !latestStatus.connected {
+            titleText = " --"
+        } else if latestStatus.battery_valid {
+            let prefix = (latestStatus.charging_valid && latestStatus.is_charging) ? " ⚡" : " "
+            titleText = "\(prefix)\(latestStatus.battery_percent)%"
+        } else if let cached = lastKnownBattery {
+            titleText = " \(cached)%"
+        } else {
+            titleText = " --"
+        }
+
+        let renderKey = "\(iconName)|\(isLowBattery)|\(titleText)"
+        if renderKey == lastStatusRenderKey { return }
+        lastStatusRenderKey = renderKey
+
         if let image = NSImage(systemSymbolName: iconName, accessibilityDescription: "Razer Viper V2 Pro") {
             let sizeConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
             let configured: NSImage
@@ -715,18 +750,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.imagePosition = .imageLeading
         }
 
-        let titleText: String
-        if !latestStatus.connected {
-            titleText = " --"
-        } else if latestStatus.battery_valid {
-            let prefix = (latestStatus.charging_valid && latestStatus.is_charging) ? " ⚡" : " "
-            titleText = "\(prefix)\(latestStatus.battery_percent)%"
-        } else if let cached = lastKnownBattery {
-            titleText = " \(cached)%"
-        } else {
-            titleText = " --"
-        }
-
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         ]
@@ -735,7 +758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Hardware Controls
     func promptCustomDpi() {
-        popover.performClose(nil)
+        popover?.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "自定义 DPI"
@@ -801,7 +824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self = self else { return }
                 if ok {
                     self.selectedIdleSeconds = Int(seconds)
-                    if self.popover.isShown { self.popoverVC.refreshUI() }
+                    if self.popover?.isShown == true { self.popoverVC?.refreshUI() }
                 }
             }
         }

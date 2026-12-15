@@ -24,8 +24,11 @@ typedef struct {
     uint16_t polling_hz;   // 125, 500, 1000
 } razer_status_t;
 
-// Read current mouse status (battery, charging, DPI, polling rate)
+// Read full mouse status (battery, charging, DPI, polling rate)
 razer_status_t razer_read_status(void);
+
+// Lightweight background status check (battery & charging only; skips DPI/polling and exits fast if sleeping)
+razer_status_t razer_read_battery_only(void);
 
 // Set DPI (100..30000). Returns true on success.
 bool razer_set_dpi(uint16_t dpi_x, uint16_t dpi_y);
